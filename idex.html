@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>🎁 礼尚往来记录册</title>
+<link href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css" rel="stylesheet">
+<style>
+:root { --primary:#ff6f61; --secondary:#ffd166; --bg:#fff7f5; --card:#fff; --text:#333; }
+body { font-family:"Segoe UI",sans-serif; background:var(--bg); margin:0; color:var(--text);}
+.container{max-width:1000px;margin:auto;padding:16px;}
+h1{text-align:center;color:var(--primary);}
+.card{background:var(--card);padding:16px;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.08);margin-bottom:16px;}
+input,select,textarea{width:100%;padding:8px;border:1px solid #ccc;border-radius:8px;margin-bottom:8px;}
+button{padding:6px 12px;border:none;border-radius:6px;background:var(--primary);color:#fff;cursor:pointer;}
+button:hover{opacity:0.85;}
+table{width:100%;border-collapse:collapse;}
+th,td{padding:8px;border-bottom:1px solid #eee;}
+th{background:#fff2f0;}
+#chart,#trend{width:100%;height:300px;}
+.direction-in{color:green;font-weight:bold;}
+.direction-out{color:red;font-weight:bold;}
+.actions button{margin-right:4px;}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>🎁 礼尚往来记录册</h1>
+
+<!-- 登录卡片 -->
+<div class="card" id="auth-card">
+  <h3>登录</h3>
+  <input id="login-email" type="email" placeholder="邮箱">
+  <input id="login-password" type="password" placeholder="密码">
+  <button onclick="login()">登录</button>
+</div>
+
+<!-- 注册卡片 -->
+<div class="card" id="register-card">
+  <h3>注册</h3>
+  <input id="reg-email" type="email" placeholder="邮箱">
+  <input id="reg-password" type="password" placeholder="密码">
+  <button onclick="register()">注册</button>
+</div>
+
+<!-- 主应用区 -->
+<div id="main-app" style="display:none;">
+
+  <!-- 顶部按钮 -->
+  <div style="text-align:right;margin-bottom:10px;">
+    <button onclick="logout()">退出登录</button>
+    <button style="background:#b22222" onclick="deleteAccount()">注销账号</button>
+  </div>
+
+  <!-- 添加/编辑记录 -->
+  <div class="card" id="form-card">
+    <h3 id="form-title">添加记录</h3>
+    <input type="hidden" id="edit-id">
+    <input type="date" id="date">
+    <input type="text" id="name" placeholder="姓名">
+    <input type="text" id="occasion" placeholder="场合">
+    <select id="direction">
+      <option value="in">收礼🎁</option>
+      <option value="out">随礼💌</option>
+    </select>
+    <input type="number" id="amount" placeholder="金额（元）" step="0.01">
+    <input type="text" id="tags" placeholder="标签,用逗号隔开">
+    <textarea id="note" placeholder="备注"></textarea>
+    <button onclick="saveRecord()">💾 保存</button>
+    <button type="button" onclick="resetForm()">取消编辑</button>
+  </div>
+
+  <!-- 列表 + 搜索 + 导出 -->
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h3>记录列表</h3>
+      <button onclick="exportExcel()">📤 导出 Excel</button>
+    </div>
+    <input id="search" placeholder="搜索姓名/场合/备注">
+    <table>
+      <thead><tr><th>日期</th><th>姓名</th><th>场合</th><th>方向</th><th>金额</th><th>标签</th><th>备注</th><th>操作</th></tr></thead>
+      <tbody id="list"></tbody>
+    </table>
+  </div>
+
+  <!-- 饼图 -->
+  <div class="card">
+    <h3>收/随 礼金占比</h3>
+    <div id="chart"></div>
+  </div>
+
+  <!-- 趋势图 -->
+  <div class="card">
+    <h3>每月收/随趋势</h3>
+    <div id="trend"></div>
+  </div>
+</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script>
+const supabaseUrl = "https://cawzjyvcutchrjaqqxcn.supabase.co";
+const supabaseKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNhd3pqeXZjdXRjaHJqYXFxeGNuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTYwOTE5NTgsImV4cCI6MjA3MTY2Nzk1OH0.CbteF4F8nDIJllNcrdZbGEnDKuf8_f_dbQZOtA7asHU";
+const supabaseClient = supabase.createClient(supabaseUrl, supabaseKey);
+let currentUser = null;
+let allData = [];
+
+// 页面加载时自动检查登录状态
+document.addEventListener("DOMContentLoaded", async () => {
+  const { data: { user } } = await supabaseClient.auth.getUser();
+  if (user) {
+    currentUser = user;
+    showApp();
+  }
+});
+
+// 登录
+async function login() {
+  const email = document.getElementById("login-email").value.trim();
+  const password = document.getElementById("login-password").value.trim();
+
+  let { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+  if (error) return Swal.fire("错误", error.message, "error");
+
+  // 登录成功后读取一次 user 确保 UID 更新
+  const { data: { user } } = await supabaseClient.auth.getUser();
+  if (user) {
+    currentUser = user;
+    Swal.fire("登录成功", "", "success");
+    showApp();
+  }
+}
+
+
+async function register() {
+  const email = document.getElementById("reg-email").value.trim();
+  const password = document.getElementById("reg-password").value.trim();
+
+  let { data, error } = await supabaseClient.auth.signUp({ email, password });
+  if (error) return Swal.fire("错误", error.message, "error");
+
+  // 检查返回的用户对象
+  if (!data.user) {
+    return Swal.fire("提示", "注册成功，请先登录", "info");
+  }
+
+  // 注册完成后立即读取用户信息（确保 session 存好）
+  const { data: { user } } = await supabaseClient.auth.getUser();
+  if (user) {
+    currentUser = user;
+    Swal.fire("注册成功", "您已登录", "success");
+    showApp();
+  }
+}
+
+
+// 退出登录
+async function logout() {
+  await supabaseClient.auth.signOut();
+  currentUser = null;
+  document.getElementById("main-app").style.display = "none";
+  document.getElementById("auth-card").style.display = "";
+  document.getElementById("register-card").style.display = "";
+  Swal.fire("已退出", "", "success");
+}
+
+// 注销账号（需要后端支持）
+async function deleteAccount() {
+  const confirm = await Swal.fire({
+    title: "确定要注销账号吗？",
+    text: "此操作将永久删除账号和所有数据，且无法恢复！",
+    icon: "warning",
+    showCancelButton: true,
+    confirmButtonText: "确认删除",
+    cancelButtonText: "取消"
+  });
+  if (!confirm.isConfirmed) return;
+
+  await supabaseClient.from("gifts").delete().eq("user_id", currentUser.id);
+  // ⚠️ 删除 auth 用户需要 service role key 或 edge function
+  Swal.fire("账号数据已删", "如需彻底删除账号，请联系管理员", "success");
+  logout();
+}
+
+// 保存记录
+async function saveRecord() {
+  // 每次保存前实时确认登录状态
+  const { data: { user } } = await supabaseClient.auth.getUser();
+  if (!user) {
+    return Swal.fire("错误", "请先登录再保存记录", "error");
+  }
+
+  const obj = {
+    user_id: user.id,
+    date: document.getElementById("date").value,
+    name: document.getElementById("name").value.trim(),
+    occasion: document.getElementById("occasion").value.trim(),
+    direction: document.getElementById("direction").value,
+    amount: Math.round(parseFloat(document.getElementById("amount").value || 0) * 100),
+    tags: document.getElementById("tags").value.split(",").map(t => t.trim()).filter(Boolean),
+    note: document.getElementById("note").value
+  };
+
+  const editId = document.getElementById("edit-id").value;
+  let res;
+  if (editId) {
+    res = await supabaseClient.from("gifts").update(obj).eq("id", editId).eq("user_id", user.id);
+  } else {
+    res = await supabaseClient.from("gifts").insert(obj);
+  }
+
+  if (res.error) {
+    return Swal.fire("错误", res.error.message, "error");
+  }
+  Swal.fire(editId ? "修改成功" : "添加成功", "", "success");
+  resetForm();
+  loadRecords();
+}
+
+ 
+
+function resetForm() {
+  document.getElementById("edit-id").value="";
+  document.getElementById("form-title").innerText="添加记录";
+  document.getElementById("date").value = new Date().toISOString().slice(0,10);
+  document.getElementById("name").value="";
+  document.getElementById("occasion").value="";
+  document.getElementById("direction").value="in";
+  document.getElementById("amount").value="";
+  document.getElementById("tags").value="";
+  document.getElementById("note").value="";
+}
+
+async function loadRecords() {
+  let { data, error } = await supabaseClient.from("gifts").select("*").eq("user_id", currentUser.id).order("date", {ascending:false});
+  if (error) return Swal.fire("错误", error.message, "error");
+  allData = data;
+  renderList();
+}
+
+function renderList() {
+  const kw = document.getElementById("search").value.trim().toLowerCase();
+  const tbody = document.getElementById("list");
+  tbody.innerHTML="";
+  let sumIn=0,sumOut=0;
+  allData.filter(r => !kw || [r.name, r.occasion, r.note, (r.tags||[]).join(",")].join(" ").toLowerCase().includes(kw))
+  .forEach(rec=>{
+    if (rec.direction==="in") sumIn+=rec.amount;
+    else sumOut+=rec.amount;
+    tbody.innerHTML += `
+      <tr>
+        <td>${rec.date}</td>
+        <td>${rec.name}</td>
+        <td>${rec.occasion||''}</td>
+        <td class="${rec.direction==='in'?'direction-in':'direction-out'}">${rec.direction==='in'?'收礼':'随礼'}</td>
+        <td>¥${(rec.amount/100).toFixed(2)}</td>
+        <td>${(rec.tags||[]).join(", ")}</td>
+        <td>${rec.note||''}</td>
+        <td class="actions">
+          <button onclick="editRecord('${rec.id}')">编辑</button>
+          <button onclick="deleteRecord('${rec.id}')">删除</button>
+        </td>
+      </tr>`;
+  });
+  renderPie(sumIn,sumOut);
+  renderTrend();
+}
+
+function renderPie(sumIn,sumOut) {
+  const chart = echarts.init(document.getElementById("chart"));
+  chart.setOption({
+    tooltip:{trigger:'item'},
+    series:[{type:'pie',radius:'50%',
+      data:[
+        {value:sumIn/100,name:'收礼🎁'},
+        {value:sumOut/100,name:'随礼💌'}
+      ]}]
+  });
+}
+
+function renderTrend() {
+  const monthlyIn={}, monthlyOut={};
+  allData.forEach(r=>{
+    const month = r.date.slice(0,7);
+    if(r.direction==='in') monthlyIn[month]=(monthlyIn[month]||0)+r.amount;
+    else monthlyOut[month]=(monthlyOut[month]||0)+r.amount;
+  });
+  const months = Array.from(new Set([...Object.keys(monthlyIn),...Object.keys(monthlyOut)])).sort();
+  const inData = months.map(m=>(monthlyIn[m]||0)/100);
+  const outData = months.map(m=>(monthlyOut[m]||0)/100);
+  const chart=echarts.init(document.getElementById("trend"));
+  chart.setOption({
+    tooltip:{trigger:'axis'},
+    legend:{data:['收礼','随礼']},
+    xAxis:{type:'category',data:months},
+    yAxis:{type:'value'},
+    series:[
+      {name:'收礼',type:'line',data:inData},
+      {name:'随礼',type:'line',data:outData}
+    ]
+  });
+}
+
+function exportExcel() {
+  const ws = XLSX.utils.json_to_sheet(allData.map(r=>({
+    日期: r.date,
+    姓名: r.name,
+    场合: r.occasion,
+    方向: r.direction==='in'?'收礼':'随礼',
+    金额元: (r.amount/100).toFixed(2),
+    标签: (r.tags||[]).join(', '),
+    备注: r.note
+  })));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "礼尚往来");
+  XLSX.writeFile(wb, "礼尚往来记录.xlsx");
+}
+
+async function editRecord(id) {
+  const rec = allData.find(x=>x.id===id);
+  if (!rec) return;
+  document.getElementById("edit-id").value=rec.id;
+  document.getElementById("form-title").innerText="编辑记录";
+  document.getElementById("date").value=rec.date;
+  document.getElementById("name").value=rec.name;
+  document.getElementById("occasion").value=rec.occasion||'';
+  document.getElementById("direction").value=rec.direction;
+  document.getElementById("amount").value=(rec.amount/100).toFixed(2);
+  document.getElementById("tags").value=(rec.tags||[]).join(", ");
+  document.getElementById("note").value=rec.note||'';
+  document.addEventListener("DOMContentLoaded", async () => {
+  const { data: { user } } = await supabaseClient.auth.getUser();
+  if (user) {
+    currentUser = user;
+    showApp();
+  }
+});
+
+}
+
+async function deleteRecord(id) {
+  if (!(await Swal.fire({title:'确认删除?',showCancelButton:true})).isConfirmed) return;
+  let { error } = await supabaseClient.from("gifts").delete().eq("id", id).eq("user_id", currentUser.id);
+  if (error) return Swal.fire("错误", error.message, "error");
+  loadRecords();
+}
+
+function showApp() {
+  document.getElementById("auth-card").style.display = "none";
+  document.getElementById("register-card").style.display = "none";
+  document.getElementById("main-app").style.display = "";
+  document.getElementById("date").value=new Date().toISOString().slice(0,10);
+  loadRecords();
+}
+
+document.getElementById("search").addEventListener("input", renderList);
+</script>
+</body>
+</html>
